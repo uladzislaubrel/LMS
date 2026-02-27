@@ -50,3 +50,5 @@ airflow.cfg
 logs/
 unittests.cfg
 *.db  # если используется sqlite для dev/test
+
+*.csv
