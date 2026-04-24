@@ -1,0 +1,85 @@
+x-airflow-common: &airflow-common
+  # image: apache/airflow:2.7.1
+  build: .
+  environment:
+    - AIRFLOW__CORE__EXECUTOR=LocalExecutor
+    - AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=postgresql+psycopg2://airflow:airflow@postgres/airflow
+    - AIRFLOW__CORE__FERNET_KEY=fb3987n9b65983b6598b36598b36598b365=
+    - AIRFLOW__CORE__LOAD_EXAMPLES=False
+    - AIRFLOW__CORE__FERNET_KEY=46BKJoQYlPPOexq0OhDZnIlUkKDmRvjlgwv-Qmb-9Z8=
+    - _PIP_ADDITIONAL_REQUIREMENTS=boto3 apache-airflow-providers-amazon pyspark
+    - AWS_ENDPOINT_URL=http://localstack-main:4566
+    - AWS_ACCESS_KEY_ID=test
+    - AWS_SECRET_ACCESS_KEY=test
+    - AWS_DEFAULT_REGION=us-east-1
+    - AIRFLOW__WEBSERVER__SECRET_KEY=my_super_secret_key_123
+    - JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64  # Или просто /usr/lib/jvm/default-java
+  volumes:
+    - ./src/airflow/dags:/opt/airflow/dags
+    - ./data:/opt/airflow/data
+  user: "50000:0"
+  networks:
+    - airflow_net
+
+services:
+  postgres:
+    image: postgres:13
+    container_name: airflow_postgres
+    environment:
+      - POSTGRES_USER=airflow
+      - POSTGRES_PASSWORD=airflow
+      - POSTGRES_DB=airflow
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U airflow"]
+      interval: 5s
+      timeout: 10s
+      retries: 5
+    networks:
+      - airflow_net
+
+  localstack:
+    image: localstack/localstack:3.4
+    container_name: localstack-main
+    ports:
+      - "4566:4566"
+    environment:
+      - ACTIVATE_PRO=0
+    volumes:
+    - "/var/run/docker.sock:/var/run/docker.sock"
+    networks:
+      - airflow_net
+
+  airflow-init:
+    <<: *airflow-common
+    container_name: airflow_init
+    entrypoint: /bin/bash
+    command:
+      - "-c"
+      - |
+        airflow db init
+        airflow users create -u admin -p admin -f admin -l admin -r Admin -e admin@admin.com
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  airflow-webserver:
+    <<: *airflow-common
+    container_name: airflow_webserver
+    command: webserver
+    ports:
+      - "8080:8080"
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+
+  airflow-scheduler:
+    <<: *airflow-common
+    container_name: airflow_scheduler
+    command: scheduler
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+
+networks:
+  airflow_net:
+    driver: bridge
