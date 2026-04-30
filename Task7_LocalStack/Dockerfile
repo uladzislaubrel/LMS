@@ -1,14 +1,20 @@
-# Use the official Airflow image as a base
-FROM apache/airflow:2.7.1
+FROM apache/airflow:2.10.3-python3.10
 
-# Switch to root to install system packages
 USER root
-RUN apt-get update && \
-    apt-get install -y openjdk-17-jdk procps && \
-    apt-get clean
 
-# Set JAVA_HOME environment variable
-ENV JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+    default-jre-headless \
+    build-essential \
+    git \
+    && apt-get autoremove -yqq --purge \
+    && apt-get clean \
+    && rm -rf /var/lib/apt/lists/*
 
-# Switch back to airflow user
+ENV JAVA_HOME=/usr/lib/jvm/default-java
+
 USER airflow
+
+COPY requirements.txt /requirements.txt
+
+RUN pip install --no-cache-dir -r /requirements.txt

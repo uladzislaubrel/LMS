@@ -52,3 +52,5 @@ unittests.cfg
 *.db  # если используется sqlite для dev/test
 
 *.csv
+*.crc
+_SUCCESS

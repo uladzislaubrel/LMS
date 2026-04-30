@@ -1,85 +1,149 @@
+networks:
+  data-network:
+    driver: bridge
+
+# Global configuration block
 x-airflow-common: &airflow-common
-  # image: apache/airflow:2.7.1
   build: .
-  environment:
-    - AIRFLOW__CORE__EXECUTOR=LocalExecutor
-    - AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=postgresql+psycopg2://airflow:airflow@postgres/airflow
-    - AIRFLOW__CORE__FERNET_KEY=fb3987n9b65983b6598b36598b36598b365=
-    - AIRFLOW__CORE__LOAD_EXAMPLES=False
-    - AIRFLOW__CORE__FERNET_KEY=46BKJoQYlPPOexq0OhDZnIlUkKDmRvjlgwv-Qmb-9Z8=
-    - _PIP_ADDITIONAL_REQUIREMENTS=boto3 apache-airflow-providers-amazon pyspark
-    - AWS_ENDPOINT_URL=http://localstack-main:4566
-    - AWS_ACCESS_KEY_ID=test
-    - AWS_SECRET_ACCESS_KEY=test
-    - AWS_DEFAULT_REGION=us-east-1
-    - AIRFLOW__WEBSERVER__SECRET_KEY=my_super_secret_key_123
-    - JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64  # Или просто /usr/lib/jvm/default-java
+  image: custom-airflow:2.10.3-python3.10
+  env_file: .env
+  user: "${AIRFLOW_UID:-50000}:0"
+  # Volume and dependency configurations
   volumes:
-    - ./src/airflow/dags:/opt/airflow/dags
+    - ./dags:/opt/airflow/dags
     - ./data:/opt/airflow/data
-  user: "50000:0"
-  networks:
-    - airflow_net
+    - ./scripts:/opt/airflow/scripts
+    - ./plugins:/opt/airflow/plugins
+    - ./src:/opt/airflow/src
+  depends_on:
+    postgres:
+      condition: service_healthy
+    localstack:
+      condition: service_started
+  # Shared environment variables for merging
+  environment: &airflow-common-env
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@postgres/airflow
+    AIRFLOW__CORE__LOAD_EXAMPLES: 'false'
+    AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW_FERNET_KEY}
+    AIRFLOW__WEBSERVER__SECRET_KEY: 'my_super_secret_key_for_local_logs'
+    LOCALSTACK_ENDPOINT: http://localstack:4566
+    AWS_DEFAULT_REGION: us-east-1
+    AWS_ACCESS_KEY_ID: test
+    AWS_SECRET_ACCESS_KEY: test
 
 services:
-  postgres:
-    image: postgres:13
-    container_name: airflow_postgres
-    environment:
-      - POSTGRES_USER=airflow
-      - POSTGRES_PASSWORD=airflow
-      - POSTGRES_DB=airflow
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U airflow"]
-      interval: 5s
-      timeout: 10s
-      retries: 5
-    networks:
-      - airflow_net
-
+  # === INFRASTRUCTURE ===
   localstack:
-    image: localstack/localstack:3.4
+    image: localstack/localstack:3.8.0
     container_name: localstack-main
     ports:
       - "4566:4566"
     environment:
-      - ACTIVATE_PRO=0
+      - DEBUG=1
+      - DOCKER_HOST=unix:///var/run/docker.sock
     volumes:
-    - "/var/run/docker.sock:/var/run/docker.sock"
+      - "./infrastructure:/etc/localstack/init/ready.d"
+      - "./lambda_function:/opt/code/lambda"
+      - "/var/run/docker.sock:/var/run/docker.sock"
+      - "localstack_data:/var/lib/localstack"
     networks:
-      - airflow_net
+      - data-network
+
+  postgres:
+    image: postgres:13
+    container_name: airflow-postgres
+    environment:
+      - POSTGRES_USER=airflow
+      - POSTGRES_PASSWORD=airflow
+      - POSTGRES_DB=airflow
+    volumes:
+      - postgres-db-volume:/var/lib/postgresql/data
+    healthcheck:
+      test: [ "CMD", "pg_isready", "-U", "airflow" ]
+      interval: 10s
+      retries: 5
+      start_period: 5s
+    networks:
+      - data-network
+
+  # === AIRFLOW SERVICES ===
 
   airflow-init:
     <<: *airflow-common
-    container_name: airflow_init
-    entrypoint: /bin/bash
-    command:
-      - "-c"
-      - |
-        airflow db init
-        airflow users create -u admin -p admin -f admin -l admin -r Admin -e admin@admin.com
-    depends_on:
-      postgres:
-        condition: service_healthy
+    container_name: airflow-init
+    command: version
+    environment:
+      <<: *airflow-common-env
+      _AIRFLOW_DB_UPGRADE: 'true'
+      _AIRFLOW_WWW_USER_CREATE: 'true'
+      _AIRFLOW_WWW_USER_USERNAME: admin
+      _AIRFLOW_WWW_USER_PASSWORD: admin
+    networks:
+      - data-network
 
   airflow-webserver:
     <<: *airflow-common
-    container_name: airflow_webserver
+    container_name: airflow-webserver
     command: webserver
     ports:
       - "8080:8080"
+    environment:
+      <<: *airflow-common-env
+    healthcheck:
+      test: [ "CMD", "curl", "--fail", "http://localhost:8080/health" ]
+      interval: 30s
+      timeout: 30s
+      retries: 5
+      start_period: 60s
     depends_on:
+      postgres:
+        condition: service_healthy
       airflow-init:
         condition: service_completed_successfully
+    networks:
+      - data-network
 
   airflow-scheduler:
     <<: *airflow-common
-    container_name: airflow_scheduler
+    container_name: airflow-scheduler
     command: scheduler
+    environment:
+      <<: *airflow-common-env
+    healthcheck:
+      test: [ "CMD", "airflow", "jobs", "check", "--job-type", "SchedulerJob", "--hostname", "${HOSTNAME:-localhost}" ]
+      interval: 30s
+      timeout: 30s
+      retries: 5
+      start_period: 60s
     depends_on:
+      postgres:
+        condition: service_healthy
       airflow-init:
         condition: service_completed_successfully
+    networks:
+      - data-network
 
-networks:
-  airflow_net:
-    driver: bridge
+  airflow-triggerer:
+    <<: *airflow-common
+    container_name: airflow-triggerer
+    command: triggerer
+    environment:
+      <<: *airflow-common-env
+    healthcheck:
+      test: [ "CMD-SHELL", 'airflow jobs check --job-type TriggererJob --hostname "${HOSTNAME:-localhost}"' ]
+      interval: 30s
+      timeout: 30s
+      retries: 5
+      start_period: 60s
+    depends_on:
+      postgres:
+        condition: service_healthy
+      airflow-init:
+        condition: service_completed_successfully
+    networks:
+      - data-network
+
+volumes:
+  postgres-db-volume:
+  localstack_data:
