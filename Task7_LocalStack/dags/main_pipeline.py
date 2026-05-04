@@ -4,21 +4,32 @@ from datetime import datetime
 from airflow import DAG
 from airflow.operators.python import PythonOperator
 from airflow.operators.bash import BashOperator
+from airflow.models import Variable  # <-- ИМПОРТИРУЕМ "СЕЙФ" AIRFLOW
 
 DATA_DIR = "/opt/airflow/data/monthly"
 SPARK_SCRIPT = "/opt/airflow/src/airflow/spark_jobs/metrics_calculator.py"
 BUCKET_NAME = "helsinki-bikes"
 ENDPOINT_URL = os.getenv("AWS_ENDPOINT_URL", "http://localstack-main:4566").strip().replace('\r', '')
 
+def get_s3_client():
+    aws_access = Variable.get("AWS_ACCESS_KEY_ID", default_var='test')
+    aws_secret = Variable.get("AWS_SECRET_ACCESS_KEY", default_var='test')
+    
+    return boto3.client(
+        's3', 
+        endpoint_url=ENDPOINT_URL, 
+        aws_access_key_id=aws_access, 
+        aws_secret_access_key=aws_secret, 
+        region_name='us-east-1'
+    )
+
 def upload_to_s3(local_file_path, s3_key):
-    """raw file to S3"""
-    s3_client = boto3.client('s3', endpoint_url=ENDPOINT_URL, aws_access_key_id='test', aws_secret_access_key='test', region_name='us-east-1')
+    s3_client = get_s3_client()
     s3_client.upload_file(local_file_path, BUCKET_NAME, s3_key)
     print(f"Uploaded raw file to s3://{BUCKET_NAME}/{s3_key}")
 
 def upload_folder_to_s3(local_folder_path, s3_prefix):
-    """spark's results to S3"""
-    s3_client = boto3.client('s3', endpoint_url=ENDPOINT_URL, aws_access_key_id='test', aws_secret_access_key='test', region_name='us-east-1')
+    s3_client = get_s3_client()
     
     for root, dirs, files in os.walk(local_folder_path):
         for file in files:
@@ -28,12 +39,13 @@ def upload_folder_to_s3(local_folder_path, s3_prefix):
                 s3_client.upload_file(local_path, BUCKET_NAME, s3_key)
                 print(f"Uploaded processed metric to s3://{BUCKET_NAME}/{s3_key}")
 
+
 with DAG(
     dag_id='helsinki_dynamic_pipeline_final_from_DAGS',
     schedule_interval=None,
     start_date=datetime(2026, 4, 1),
     catchup=False,
-    max_active_tasks=2 # Можно поставить 2, так как Лямбда теперь не блокирует Airflow
+    max_active_tasks=2 
 ) as dag:
 
     if os.path.exists(DATA_DIR):
@@ -76,5 +88,5 @@ with DAG(
                         op_kwargs={'local_folder_path': local_spark_output_folder, 's3_prefix': s3_processed_prefix}
                     )
 
-                    # Устанавливаем строгую цепочку. Обрати внимание: ВЫЗОВА ЛЯМБДЫ БОЛЬШЕ НЕТ!
+                    
                     upload_raw_task >> spark_task >> upload_result_task

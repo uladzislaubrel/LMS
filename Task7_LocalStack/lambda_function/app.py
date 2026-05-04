@@ -34,7 +34,7 @@ def lambda_handler(event, context):
                 for _, row in df.iterrows():
                     level = str(row.get('metric_level'))
                     
-                    # 1. СТАНЦИИ: Записываем ТОЛЬКО количество
+                    # 1. Stations
                     if level == 'STATION':
                         station = str(row.get('station_name', 'Unknown'))
                         if station in ['0', 'Unknown', 'nan']: continue
@@ -46,7 +46,7 @@ def lambda_handler(event, context):
                             'return_count': str(int(row.get('return_count', 0) if pd.notna(row.get('return_count')) else 0))
                         })
                         
-                    # 2. ДНИ: Записываем ТОЛЬКО 4 метрики (скорость, темп, дистанция, длительность)
+                    # 2. days
                     elif level == 'DAILY':
                         date_val = str(row.get('date_val'))
                         if date_val == 'nan': continue
@@ -60,7 +60,7 @@ def lambda_handler(event, context):
                             'avg_duration': str(round(row.get('avg_duration', 0), 2))
                         })
                         
-                    # 3. МЕСЯЦ: Записываем ТОЛЬКО 4 метрики
+                    # 3. month
                     elif level == 'MONTHLY':
                         batch.put_item(Item={
                             'metric_date': month_date,
