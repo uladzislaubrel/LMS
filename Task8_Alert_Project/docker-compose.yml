@@ -1,0 +1,8 @@
+services:
+  alert_app:
+    build: .
+    volumes:
+      - ./data:/data
+    environment:
+      - INPUT_FILE=/data/data.csv  
+    command: python main.py
